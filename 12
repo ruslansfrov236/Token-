@@ -1,0 +1,109 @@
+using System.IdentityModel.Tokens.Jwt;
+using AgriCulture.Entity.Entities.Identity;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+
+namespace AgriCulture.WebApp.Filter
+{
+    public class TokenValidationMiddleware
+    {
+        private readonly RequestDelegate _next;
+
+        public TokenValidationMiddleware(RequestDelegate next)
+        {
+            _next = next;
+        }
+
+        public async Task InvokeAsync(HttpContext context)
+        {
+            var userManager = context.RequestServices.GetRequiredService<UserManager<AppUser>>();
+            var path = context.Request.Path.Value?.ToLower() ?? string.Empty;
+            var returnUrl = context.Request.Path + context.Request.QueryString;
+
+        
+            if (context.Request.Method != "GET" ||
+                !context.Request.Headers["Accept"].ToString().Contains("text/html", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith(".js") || path.EndsWith(".css") ||
+                path.EndsWith(".png") || path.EndsWith(".jpg") ||
+                path.Contains("favicon") ||
+                path.Contains("/admin/account/login"))
+            {
+                await _next(context);
+                return;
+            }
+
+            var endpoint = context.GetEndpoint();
+            var requiresAuthorization = endpoint?.Metadata?.GetMetadata<IAuthorizeData>() != null;
+
+            if (!requiresAuthorization)
+            {
+                await _next(context);
+                return;
+            }
+
+            
+            var token = context.Request.Cookies["accessToken"];
+            var refreshToken = context.Request.Cookies["refreshToken"];
+
+            if (string.IsNullOrEmpty(token) || !new JwtSecurityTokenHandler().CanReadToken(token))
+            {
+              
+                
+                context.Response.Cookies.Delete(".AspNetCore.Identity.Application");
+                context.Response.Cookies.Delete("refreshToken");
+                context.Response.Redirect($"/account/login?returnUrl={Uri.EscapeDataString(returnUrl)}");
+                return;
+            }
+
+            var jwtToken = new JwtSecurityTokenHandler().ReadJwtToken(token);
+
+            var usernameFromToken = jwtToken.Claims
+                .FirstOrDefault(c => c.Type == "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name")
+                ?.Value;
+
+            var roleFromToken = jwtToken.Claims
+                .FirstOrDefault(c => c.Type == "http://schemas.microsoft.com/ws/2008/06/identity/claims/role")
+                ?.Value;
+
+            if (string.IsNullOrEmpty(usernameFromToken))
+            {
+              
+                context.Response.Cookies.Delete(".AspNetCore.Identity.Application");
+                context.Response.Redirect($"/account/login?returnUrl={Uri.EscapeDataString(returnUrl)}");
+                return;
+            }
+
+            var dataTime = DateTime.UtcNow.ToLocalTime();
+            var user = await userManager.Users.FirstOrDefaultAsync(u =>
+                u.UserName == usernameFromToken &&
+                u.RefreshToken == token &&
+                u.RefreshTokenEndDate >= dataTime);
+                
+            if (user == null)
+            {
+             
+                context.Response.Cookies.Delete(".AspNetCore.Identity.Application");
+                context.Response.Cookies.Delete("accessToken");
+                context.Response.Cookies.Delete("refreshToken");
+           
+                context.Response.Redirect($"/account/login?returnUrl={Uri.EscapeDataString(returnUrl)}");
+                return;
+            }
+
+          
+            if (roleFromToken != RoleModel.Admin.ToString())
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await context.Response.WriteAsync("Bu səhifəyə giriş icazəniz yoxdur.");
+                return;
+            }
+
+          
+            await _next(context);
+        }
+
+
+       
+    }
+}
